@@ -1,122 +1,46 @@
-// Author of FLOAM: Wang Han 
-// Email wh200720041@gmail.com
-// Homepage https://wanghan.pro
-
-//c++ lib
+#include <chrono>
 #include <cmath>
-#include <vector>
 #include <mutex>
 #include <queue>
 #include <thread>
-#include <chrono>
+#include <vector>
 
-//ros lib
-#include <ros/ros.h>
-#include <sensor_msgs/Imu.h>
-#include <sensor_msgs/PointCloud2.h>
-#include <nav_msgs/Odometry.h>
-#include <tf/transform_datatypes.h>
-#include <tf/transform_broadcaster.h>
+#include "pcl/point_cloud.h"
+#include "pcl/point_types.h"
+#include "pcl_conversions/pcl_conversions.h"
+#include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/point_cloud2.hpp"
 
-//pcl lib
-#include <pcl_conversions/pcl_conversions.h>
-#include <pcl/point_cloud.h>
-#include <pcl/point_types.h>
-
-//local lib
-#include "lidar.h"
+// local headers
 #include "laserProcessingClass.h"
+#include "lidar.h"
 
+using namespace std::chrono_literals;
 
-LaserProcessingClass laserProcessing;
-std::mutex mutex_lock;
-std::queue<sensor_msgs::PointCloud2ConstPtr> pointCloudBuf;
-lidar::Lidar lidar_param;
+class LaserProcessingNode : public rclcpp::Node {
+public:
+  LaserProcessingNode() : Node("laser_processing_node") {
+    // Declare and get parameters
+    this->declare_parameter("scan_period", 0.1);
+    this->declare_parameter("vertical_angle", 2.0);
+    this->declare_parameter("max_dis", 60.0);
+    this->declare_parameter("min_dis", 2.0);
+    this->declare_parameter("scan_line", 64);
 
-ros::Publisher pubEdgePoints;
-ros::Publisher pubSurfPoints;
-ros::Publisher pubLaserCloudFiltered;
+    scan_period = this->get_parameter("scan_period").as_double();
+    vertical_angle = this->get_parameter("vertical_angle").as_double();
+    max_dis = this->get_parameter("max_dis").as_double();
+    min_dis = this->get_parameter("min_dis").as_double();
+    scan_line = this->get_parameter("scan_line").as_int();
 
-void velodyneHandler(const sensor_msgs::PointCloud2ConstPtr &laserCloudMsg)
-{
-    mutex_lock.lock();
-    pointCloudBuf.push(laserCloudMsg);
-    mutex_lock.unlock();
-   
-}
-
-double total_time =0;
-int total_frame=0;
-
-void laser_processing(){
-    while(1){
-        if(!pointCloudBuf.empty()){
-            //read data
-            mutex_lock.lock();
-            pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_in(new pcl::PointCloud<pcl::PointXYZI>());
-            pcl::fromROSMsg(*pointCloudBuf.front(), *pointcloud_in);
-            ros::Time pointcloud_time = (pointCloudBuf.front())->header.stamp;
-            pointCloudBuf.pop();
-            mutex_lock.unlock();
-
-            pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_edge(new pcl::PointCloud<pcl::PointXYZI>());          
-            pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_surf(new pcl::PointCloud<pcl::PointXYZI>());
-
-            std::chrono::time_point<std::chrono::system_clock> start, end;
-            start = std::chrono::system_clock::now();
-            laserProcessing.featureExtraction(pointcloud_in,pointcloud_edge,pointcloud_surf);
-            end = std::chrono::system_clock::now();
-            std::chrono::duration<float> elapsed_seconds = end - start;
-            total_frame++;
-            float time_temp = elapsed_seconds.count() * 1000;
-            total_time+=time_temp;
-            //ROS_INFO("average laser processing time %f ms \n \n", total_time/total_frame);
-
-            sensor_msgs::PointCloud2 laserCloudFilteredMsg;
-            pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_filtered(new pcl::PointCloud<pcl::PointXYZI>());  
-            *pointcloud_filtered+=*pointcloud_edge;
-            *pointcloud_filtered+=*pointcloud_surf;
-            pcl::toROSMsg(*pointcloud_filtered, laserCloudFilteredMsg);
-            laserCloudFilteredMsg.header.stamp = pointcloud_time;
-            laserCloudFilteredMsg.header.frame_id = "base_link";
-            pubLaserCloudFiltered.publish(laserCloudFilteredMsg);
-
-            sensor_msgs::PointCloud2 edgePointsMsg;
-            pcl::toROSMsg(*pointcloud_edge, edgePointsMsg);
-            edgePointsMsg.header.stamp = pointcloud_time;
-            edgePointsMsg.header.frame_id = "base_link";
-            pubEdgePoints.publish(edgePointsMsg);
-
-
-            sensor_msgs::PointCloud2 surfPointsMsg;
-            pcl::toROSMsg(*pointcloud_surf, surfPointsMsg);
-            surfPointsMsg.header.stamp = pointcloud_time;
-            surfPointsMsg.header.frame_id = "base_link";
-            pubSurfPoints.publish(surfPointsMsg);
-
-        }
-        //sleep 2 ms every time
-        std::chrono::milliseconds dura(2);
-        std::this_thread::sleep_for(dura);
-    }
-}
-
-int main(int argc, char **argv)
-{
-    ros::init(argc, argv, "main");
-    ros::NodeHandle nh;
-
-    int scan_line = 64;
-    double vertical_angle = 2.0;
-    double scan_period= 0.1;
-    double max_dis = 60.0;
-    double min_dis = 2.0;
-
-    nh.getParam("/scan_period", scan_period); 
-    nh.getParam("/vertical_angle", vertical_angle); 
-    nh.getParam("/max_dis", max_dis);
-    nh.getParam("/min_dis", min_dis);
-    nh.getParam("/scan_line", scan_line);
+    std::cout << "###debug...laserProcessing.scan_period: " << scan_period
+              << std::endl;
+    std::cout << "###debug...laserProcessing.vertical_angle: " << vertical_angle
+              << std::endl;
+    std::cout << "###debug...laserProcessing.max_dis: " << max_dis << std::endl;
+    std::cout << "###debug...laserProcessing.min_dis: " << min_dis << std::endl;
+    std::cout << "###debug...laserProcessing.scan_line: " << scan_line
+              << std::endl;
 
     lidar_param.setScanPeriod(scan_period);
     lidar_param.setVerticalAngle(vertical_angle);
@@ -126,18 +50,126 @@ int main(int argc, char **argv)
 
     laserProcessing.init(lidar_param);
 
-    ros::Subscriber subLaserCloud = nh.subscribe<sensor_msgs::PointCloud2>("/velodyne_points", 100, velodyneHandler);
+    subLaserCloud = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+        "/velodyne_points", 100,
+        std::bind(&LaserProcessingNode::velodyneHandler, this,
+                  std::placeholders::_1));
 
-    pubLaserCloudFiltered = nh.advertise<sensor_msgs::PointCloud2>("/velodyne_points_filtered", 100);
+    pubLaserCloudFiltered =
+        this->create_publisher<sensor_msgs::msg::PointCloud2>(
+            "/velodyne_points_filtered", 100);
+    pubEdgePoints = this->create_publisher<sensor_msgs::msg::PointCloud2>(
+        "/laser_cloud_edge", 100);
+    pubSurfPoints = this->create_publisher<sensor_msgs::msg::PointCloud2>(
+        "/laser_cloud_surf", 100);
 
-    pubEdgePoints = nh.advertise<sensor_msgs::PointCloud2>("/laser_cloud_edge", 100);
+    processing_thread =
+        std::thread(&LaserProcessingNode::laser_processing, this);
+  }
 
-    pubSurfPoints = nh.advertise<sensor_msgs::PointCloud2>("/laser_cloud_surf", 100); 
+  ~LaserProcessingNode() {
+    if (processing_thread.joinable()) {
+      processing_thread.join();
+    }
+  }
 
-    std::thread laser_processing_process{laser_processing};
+private:
+  void velodyneHandler(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+    std::lock_guard<std::mutex> lock(mutex_lock);
+    pointCloudBuf.push(msg);
+  }
 
-    ros::spin();
+  void laser_processing() {
+    while (rclcpp::ok()) {
+      if (!pointCloudBuf.empty()) {
+        std::lock_guard<std::mutex> lock(mutex_lock);
+        auto msg = pointCloudBuf.front();
+        pointCloudBuf.pop();
 
-    return 0;
+        pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_in(
+            new pcl::PointCloud<pcl::PointXYZI>());
+        pcl::fromROSMsg(*msg, *pointcloud_in);
+        rclcpp::Time stamp = msg->header.stamp;
+
+        pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_edge(
+            new pcl::PointCloud<pcl::PointXYZI>());
+        pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_surf(
+            new pcl::PointCloud<pcl::PointXYZI>());
+
+        auto start = std::chrono::system_clock::now();
+        laserProcessing.featureExtraction(pointcloud_in, pointcloud_edge,
+                                          pointcloud_surf);
+        auto end = std::chrono::system_clock::now();
+        std::chrono::duration<float> elapsed = end - start;
+        total_frame++;
+        total_time += elapsed.count() * 1000;
+        RCLCPP_INFO(this->get_logger(), "Avg laser processing time: %.2f ms",
+                    total_time / total_frame);
+
+        // Publish filtered cloud
+        pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_filtered(
+            new pcl::PointCloud<pcl::PointXYZI>());
+        *pointcloud_filtered += *pointcloud_edge;
+        *pointcloud_filtered += *pointcloud_surf;
+
+        sensor_msgs::msg::PointCloud2 filtered_msg;
+        pcl::toROSMsg(*pointcloud_filtered, filtered_msg);
+        filtered_msg.header.stamp = stamp;
+        filtered_msg.header.frame_id = "base_link";
+        pubLaserCloudFiltered->publish(filtered_msg);
+
+        // Publish edge points
+        sensor_msgs::msg::PointCloud2 edge_msg;
+        pcl::toROSMsg(*pointcloud_edge, edge_msg);
+        edge_msg.header.stamp = stamp;
+        edge_msg.header.frame_id = "base_link";
+        pubEdgePoints->publish(edge_msg);
+
+        // Publish surf points
+        sensor_msgs::msg::PointCloud2 surf_msg;
+        pcl::toROSMsg(*pointcloud_surf, surf_msg);
+        surf_msg.header.stamp = stamp;
+        surf_msg.header.frame_id = "base_link";
+        pubSurfPoints->publish(surf_msg);
+
+        std::cout << "###debug...raw point cloud size: "
+                  << pointcloud_in->points.size() << std::endl
+                  << "filter point cloud size: "
+                  << pointcloud_filtered->points.size() << std::endl
+                  << "edge point cloud size: " << pointcloud_edge->points.size()
+                  << std::endl
+                  << "surf point cloud size: " << pointcloud_surf->points.size()
+                  << std::endl;
+      }
+
+      std::this_thread::sleep_for(2ms);
+    }
+  }
+
+  // Members
+  std::mutex mutex_lock;
+  std::queue<sensor_msgs::msg::PointCloud2::SharedPtr> pointCloudBuf;
+  lidar::Lidar lidar_param;
+  LaserProcessingClass laserProcessing;
+
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr subLaserCloud;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr
+      pubLaserCloudFiltered;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubEdgePoints;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubSurfPoints;
+
+  std::thread processing_thread;
+
+  double scan_period, vertical_angle, max_dis, min_dis;
+  int scan_line;
+  double total_time = 0;
+  int total_frame = 0;
+};
+
+int main(int argc, char **argv) {
+  rclcpp::init(argc, argv);
+  auto node = std::make_shared<LaserProcessingNode>();
+  rclcpp::spin(node);
+  rclcpp::shutdown();
+  return 0;
 }
-

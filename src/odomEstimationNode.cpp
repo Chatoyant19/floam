@@ -1,151 +1,50 @@
-// Author of FLOAM: Wang Han 
-// Email wh200720041@gmail.com
-// Homepage https://wanghan.pro
-
-//c++ lib
+#include <chrono>
 #include <cmath>
-#include <vector>
 #include <mutex>
 #include <queue>
 #include <thread>
-#include <chrono>
+#include <vector>
 
-//ros lib
-#include <ros/ros.h>
-#include <sensor_msgs/PointCloud2.h>
-#include <nav_msgs/Odometry.h>
-#include <tf/transform_datatypes.h>
-#include <tf/transform_broadcaster.h>
+#include "geometry_msgs/msg/transform_stamped.hpp"
+#include "nav_msgs/msg/odometry.hpp"
+#include "pcl_conversions/pcl_conversions.h"
+#include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/point_cloud2.hpp"
+#include "tf2/LinearMath/Quaternion.h"
+#include "tf2_ros/transform_broadcaster.h"
 
-//pcl lib
-#include <pcl_conversions/pcl_conversions.h>
-#include <pcl/point_cloud.h>
-#include <pcl/point_types.h>
-
-//local lib
+// local headers
 #include "lidar.h"
 #include "odomEstimationClass.h"
 
-OdomEstimationClass odomEstimation;
-std::mutex mutex_lock;
-std::queue<sensor_msgs::PointCloud2ConstPtr> pointCloudEdgeBuf;
-std::queue<sensor_msgs::PointCloud2ConstPtr> pointCloudSurfBuf;
-lidar::Lidar lidar_param;
+using namespace std::chrono_literals;
 
-ros::Publisher pubLaserOdometry;
-void velodyneSurfHandler(const sensor_msgs::PointCloud2ConstPtr &laserCloudMsg)
-{
-    mutex_lock.lock();
-    pointCloudSurfBuf.push(laserCloudMsg);
-    mutex_lock.unlock();
-}
-void velodyneEdgeHandler(const sensor_msgs::PointCloud2ConstPtr &laserCloudMsg)
-{
-    mutex_lock.lock();
-    pointCloudEdgeBuf.push(laserCloudMsg);
-    mutex_lock.unlock();
-}
+class OdomNode : public rclcpp::Node {
+public:
+  OdomNode() : Node("odom_node") {
+    // Declare and get parameters
+    this->declare_parameter("scan_period", 0.1);
+    this->declare_parameter("vertical_angle", 2.0);
+    this->declare_parameter("max_dis", 60.0);
+    this->declare_parameter("min_dis", 2.0);
+    this->declare_parameter("scan_line", 64);
+    this->declare_parameter("map_resolution", 0.4);
 
-bool is_odom_inited = false;
-double total_time =0;
-int total_frame=0;
-void odom_estimation(){
-    while(1){
-        if(!pointCloudEdgeBuf.empty() && !pointCloudSurfBuf.empty()){
+    scan_period = this->get_parameter("scan_period").as_double();
+    vertical_angle = this->get_parameter("vertical_angle").as_double();
+    max_dis = this->get_parameter("max_dis").as_double();
+    min_dis = this->get_parameter("min_dis").as_double();
+    scan_line = this->get_parameter("scan_line").as_int();
+    map_resolution = this->get_parameter("map_resolution").as_double();
 
-            //read data
-            mutex_lock.lock();
-            if(!pointCloudSurfBuf.empty() && (pointCloudSurfBuf.front()->header.stamp.toSec()<pointCloudEdgeBuf.front()->header.stamp.toSec()-0.5*lidar_param.scan_period)){
-                pointCloudSurfBuf.pop();
-                ROS_WARN_ONCE("time stamp unaligned with extra point cloud, pls check your data --> odom correction");
-                mutex_lock.unlock();
-                continue;  
-            }
-
-            if(!pointCloudEdgeBuf.empty() && (pointCloudEdgeBuf.front()->header.stamp.toSec()<pointCloudSurfBuf.front()->header.stamp.toSec()-0.5*lidar_param.scan_period)){
-                pointCloudEdgeBuf.pop();
-                ROS_WARN_ONCE("time stamp unaligned with extra point cloud, pls check your data --> odom correction");
-                mutex_lock.unlock();
-                continue;  
-            }
-            //if time aligned 
-
-            pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_surf_in(new pcl::PointCloud<pcl::PointXYZI>());
-            pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_edge_in(new pcl::PointCloud<pcl::PointXYZI>());
-            pcl::fromROSMsg(*pointCloudEdgeBuf.front(), *pointcloud_edge_in);
-            pcl::fromROSMsg(*pointCloudSurfBuf.front(), *pointcloud_surf_in);
-            ros::Time pointcloud_time = (pointCloudSurfBuf.front())->header.stamp;
-            pointCloudEdgeBuf.pop();
-            pointCloudSurfBuf.pop();
-            mutex_lock.unlock();
-
-            if(is_odom_inited == false){
-                odomEstimation.initMapWithPoints(pointcloud_edge_in, pointcloud_surf_in);
-                is_odom_inited = true;
-                ROS_INFO("odom inited");
-            }else{
-                std::chrono::time_point<std::chrono::system_clock> start, end;
-                start = std::chrono::system_clock::now();
-                odomEstimation.updatePointsToMap(pointcloud_edge_in, pointcloud_surf_in);
-                end = std::chrono::system_clock::now();
-                std::chrono::duration<float> elapsed_seconds = end - start;
-                total_frame++;
-                float time_temp = elapsed_seconds.count() * 1000;
-                total_time+=time_temp;
-                ROS_INFO("average odom estimation time %f ms \n \n", total_time/total_frame);
-            }
-
-
-
-            Eigen::Quaterniond q_current(odomEstimation.odom.rotation());
-            //q_current.normalize();
-            Eigen::Vector3d t_current = odomEstimation.odom.translation();
-
-            static tf::TransformBroadcaster br;
-            tf::Transform transform;
-            transform.setOrigin( tf::Vector3(t_current.x(), t_current.y(), t_current.z()) );
-            tf::Quaternion q(q_current.x(),q_current.y(),q_current.z(),q_current.w());
-            transform.setRotation(q);
-            br.sendTransform(tf::StampedTransform(transform, ros::Time::now(), "map", "base_link"));
-
-            // publish odometry
-            nav_msgs::Odometry laserOdometry;
-            laserOdometry.header.frame_id = "map";
-            laserOdometry.child_frame_id = "base_link";
-            laserOdometry.header.stamp = pointcloud_time;
-            laserOdometry.pose.pose.orientation.x = q_current.x();
-            laserOdometry.pose.pose.orientation.y = q_current.y();
-            laserOdometry.pose.pose.orientation.z = q_current.z();
-            laserOdometry.pose.pose.orientation.w = q_current.w();
-            laserOdometry.pose.pose.position.x = t_current.x();
-            laserOdometry.pose.pose.position.y = t_current.y();
-            laserOdometry.pose.pose.position.z = t_current.z();
-            pubLaserOdometry.publish(laserOdometry);
-
-        }
-        //sleep 2 ms every time
-        std::chrono::milliseconds dura(2);
-        std::this_thread::sleep_for(dura);
-    }
-}
-
-int main(int argc, char **argv)
-{
-    ros::init(argc, argv, "main");
-    ros::NodeHandle nh;
-
-    int scan_line = 64;
-    double vertical_angle = 2.0;
-    double scan_period= 0.1;
-    double max_dis = 60.0;
-    double min_dis = 2.0;
-    double map_resolution = 0.4;
-    nh.getParam("/scan_period", scan_period); 
-    nh.getParam("/vertical_angle", vertical_angle); 
-    nh.getParam("/max_dis", max_dis);
-    nh.getParam("/min_dis", min_dis);
-    nh.getParam("/scan_line", scan_line);
-    nh.getParam("/map_resolution", map_resolution);
+    std::cout << "###debug...odom.scan_period: " << scan_period << std::endl;
+    std::cout << "###debug...odom.vertical_angle: " << vertical_angle
+              << std::endl;
+    std::cout << "###debug...odom.max_dis: " << max_dis << std::endl;
+    std::cout << "###debug...odom.min_dis: " << min_dis << std::endl;
+    std::cout << "###debug...odom.scan_line: " << scan_line << std::endl;
+    std::cout << "###debug...odom.map_resolution: " << map_resolution
+              << std::endl;
 
     lidar_param.setScanPeriod(scan_period);
     lidar_param.setVerticalAngle(vertical_angle);
@@ -154,14 +53,160 @@ int main(int argc, char **argv)
     lidar_param.setMinDistance(min_dis);
 
     odomEstimation.init(lidar_param, map_resolution);
-    ros::Subscriber subEdgeLaserCloud = nh.subscribe<sensor_msgs::PointCloud2>("/laser_cloud_edge", 100, velodyneEdgeHandler);
-    ros::Subscriber subSurfLaserCloud = nh.subscribe<sensor_msgs::PointCloud2>("/laser_cloud_surf", 100, velodyneSurfHandler);
 
-    pubLaserOdometry = nh.advertise<nav_msgs::Odometry>("/odom", 100);
-    std::thread odom_estimation_process{odom_estimation};
+    pubLaserOdometry =
+        this->create_publisher<nav_msgs::msg::Odometry>("/odom", 10);
+    tf_broadcaster = std::make_shared<tf2_ros::TransformBroadcaster>(this);
 
-    ros::spin();
+    subEdgeLaserCloud =
+        this->create_subscription<sensor_msgs::msg::PointCloud2>(
+            "/laser_cloud_edge", 100,
+            std::bind(&OdomNode::velodyneEdgeHandler, this,
+                      std::placeholders::_1));
 
-    return 0;
+    subSurfLaserCloud =
+        this->create_subscription<sensor_msgs::msg::PointCloud2>(
+            "/laser_cloud_surf", 100,
+            std::bind(&OdomNode::velodyneSurfHandler, this,
+                      std::placeholders::_1));
+
+    odom_thread = std::thread(&OdomNode::odom_estimation, this);
+  }
+
+  ~OdomNode() {
+    if (odom_thread.joinable()) {
+      odom_thread.join();
+    }
+  }
+
+private:
+  void velodyneEdgeHandler(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+    std::lock_guard<std::mutex> lock(mutex_lock);
+    pointCloudEdgeBuf.push(msg);
+  }
+
+  void velodyneSurfHandler(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+    std::lock_guard<std::mutex> lock(mutex_lock);
+    pointCloudSurfBuf.push(msg);
+  }
+
+  void odom_estimation() {
+    while (rclcpp::ok()) {
+      if (!pointCloudEdgeBuf.empty() && !pointCloudSurfBuf.empty()) {
+        std::lock_guard<std::mutex> lock(mutex_lock);
+
+        if (pointCloudSurfBuf.front()->header.stamp.sec +
+                pointCloudSurfBuf.front()->header.stamp.nanosec * 1e-9 <
+            pointCloudEdgeBuf.front()->header.stamp.sec +
+                pointCloudEdgeBuf.front()->header.stamp.nanosec * 1e-9 -
+                0.5 * scan_period) {
+          pointCloudSurfBuf.pop();
+          RCLCPP_WARN_ONCE(this->get_logger(), "Surf timestamp too early");
+          continue;
+        }
+
+        if (pointCloudEdgeBuf.front()->header.stamp.sec +
+                pointCloudEdgeBuf.front()->header.stamp.nanosec * 1e-9 <
+            pointCloudSurfBuf.front()->header.stamp.sec +
+                pointCloudSurfBuf.front()->header.stamp.nanosec * 1e-9 -
+                0.5 * scan_period) {
+          pointCloudEdgeBuf.pop();
+          RCLCPP_WARN_ONCE(this->get_logger(), "Edge timestamp too early");
+          continue;
+        }
+
+        // Convert to PCL
+        pcl::PointCloud<pcl::PointXYZI>::Ptr edge(
+            new pcl::PointCloud<pcl::PointXYZI>());
+        pcl::PointCloud<pcl::PointXYZI>::Ptr surf(
+            new pcl::PointCloud<pcl::PointXYZI>());
+        pcl::fromROSMsg(*pointCloudEdgeBuf.front(), *edge);
+        pcl::fromROSMsg(*pointCloudSurfBuf.front(), *surf);
+        rclcpp::Time stamp = pointCloudSurfBuf.front()->header.stamp;
+
+        pointCloudEdgeBuf.pop();
+        pointCloudSurfBuf.pop();
+
+        if (!is_odom_inited) {
+          odomEstimation.initMapWithPoints(edge, surf);
+          is_odom_inited = true;
+          RCLCPP_INFO(this->get_logger(), "Odometry initialized");
+        } else {
+          auto start = std::chrono::system_clock::now();
+          odomEstimation.updatePointsToMap(edge, surf);
+          auto end = std::chrono::system_clock::now();
+          std::chrono::duration<float> elapsed = end - start;
+          total_frame++;
+          total_time += elapsed.count() * 1000;
+          RCLCPP_INFO(this->get_logger(), "Avg odom time: %.2f ms",
+                      total_time / total_frame);
+        }
+
+        Eigen::Quaterniond q(odomEstimation.odom.rotation());
+        Eigen::Vector3d t = odomEstimation.odom.translation();
+
+        geometry_msgs::msg::TransformStamped tf_msg;
+        tf_msg.header.stamp = stamp;
+        tf_msg.header.frame_id = "map";
+        tf_msg.child_frame_id = "base_link";
+        tf_msg.transform.translation.x = t.x();
+        tf_msg.transform.translation.y = t.y();
+        tf_msg.transform.translation.z = t.z();
+        tf_msg.transform.rotation.x = q.x();
+        tf_msg.transform.rotation.y = q.y();
+        tf_msg.transform.rotation.z = q.z();
+        tf_msg.transform.rotation.w = q.w();
+        tf_broadcaster->sendTransform(tf_msg);
+
+        nav_msgs::msg::Odometry odom_msg;
+        odom_msg.header.stamp = stamp;
+        odom_msg.header.frame_id = "map";
+        odom_msg.child_frame_id = "base_link";
+        odom_msg.pose.pose.position.x = t.x();
+        odom_msg.pose.pose.position.y = t.y();
+        odom_msg.pose.pose.position.z = t.z();
+        odom_msg.pose.pose.orientation.x = q.x();
+        odom_msg.pose.pose.orientation.y = q.y();
+        odom_msg.pose.pose.orientation.z = q.z();
+        odom_msg.pose.pose.orientation.w = q.w();
+        std::cout << "###debug...pose: " << t.x() << " " << t.y() << " "
+                  << t.z() << std::endl
+                  << q.x() << " " << q.y() << " " << q.z() << " " << q.w()
+                  << std::endl;
+        pubLaserOdometry->publish(odom_msg);
+      }
+
+      std::this_thread::sleep_for(2ms);
+    }
+  }
+
+  // Members
+  std::mutex mutex_lock;
+  std::queue<sensor_msgs::msg::PointCloud2::SharedPtr> pointCloudEdgeBuf;
+  std::queue<sensor_msgs::msg::PointCloud2::SharedPtr> pointCloudSurfBuf;
+  lidar::Lidar lidar_param;
+  OdomEstimationClass odomEstimation;
+
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pubLaserOdometry;
+  std::shared_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr
+      subEdgeLaserCloud;
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr
+      subSurfLaserCloud;
+  std::thread odom_thread;
+
+  bool is_odom_inited = false;
+  double total_time = 0;
+  int total_frame = 0;
+
+  double scan_period, vertical_angle, max_dis, min_dis, map_resolution;
+  int scan_line;
+};
+
+int main(int argc, char **argv) {
+  rclcpp::init(argc, argv);
+  auto node = std::make_shared<OdomNode>();
+  rclcpp::spin(node);
+  rclcpp::shutdown();
+  return 0;
 }
-
