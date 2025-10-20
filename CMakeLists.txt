@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.5)
-project(floam)
+project(floam_ros2)
 
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -73,20 +73,23 @@ ament_target_dependencies(floam_odom_estimation_node
   ${Libraries}
 )
 
-# add_executable(floam_laser_mapping_node
-#   src/laserMappingNode.cpp
-#   src/laserMappingClass.cpp
-#   src/lidar.cpp
-# )
-# ament_target_dependencies(floam_laser_mapping_node
-#   rclcpp sensor_msgs nav_msgs geometry_msgs std_msgs tf2 tf2_ros tf2_geometry_msgs
-#   Eigen3 PCL Ceres
-# )
+add_executable(floam_laser_mapping_node
+  src/laserMappingNode.cpp
+  src/laserMappingClass.cpp
+  src/lidar.cpp
+)
+target_link_libraries(floam_odom_estimation_node
+  ${PCL_LIBRARIES}
+  Ceres::ceres 
+)
+ament_target_dependencies(floam_laser_mapping_node
+  ${Libraries}
+)
 
 install(TARGETS
   floam_laser_processing_node
   floam_odom_estimation_node
-  # floam_laser_mapping_node
+  floam_laser_mapping_node
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -102,5 +105,5 @@ install(DIRECTORY launch
   DESTINATION share/${PROJECT_NAME}
 )
 
-ament_export_dependencies(Eigen3 PCL Ceres)
+ament_export_dependencies(Eigen3 PCL Ceres::ceres)
 ament_package()

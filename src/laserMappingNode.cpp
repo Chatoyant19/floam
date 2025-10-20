@@ -1,148 +1,169 @@
-// Author of FLOAM: Wang Han
-// Email wh200720041@gmail.com
-// Homepage https://wanghan.pro
-
-// c++ lib
 #include <chrono>
 #include <cmath>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <thread>
 #include <vector>
 
-// ros lib
-#include <nav_msgs/Odometry.h>
-#include <ros/ros.h>
-#include <sensor_msgs/PointCloud2.h>
-#include <tf/transform_broadcaster.h>
-#include <tf/transform_datatypes.h>
-
-// pcl lib
-#include <pcl/point_cloud.h>
-#include <pcl/point_types.h>
-#include <pcl_conversions/pcl_conversions.h>
-
-// local lib
 #include "laserMappingClass.h"
 #include "lidar.h"
+#include "nav_msgs/msg/odometry.hpp"
+#include "pcl_conversions/pcl_conversions.h"
+#include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/point_cloud2.hpp"
 
-LaserMappingClass laserMapping;
-lidar::Lidar lidar_param;
-std::mutex mutex_lock;
-std::queue<nav_msgs::OdometryConstPtr> odometryBuf;
-std::queue<sensor_msgs::PointCloud2ConstPtr> pointCloudBuf;
+using namespace std::chrono_literals;
 
-ros::Publisher map_pub;
-void odomCallback(const nav_msgs::Odometry::ConstPtr &msg) {
-  mutex_lock.lock();
-  odometryBuf.push(msg);
-  mutex_lock.unlock();
-}
+#define pcd_save_en 1
+pcl::PointCloud<pcl::PointXYZI>::Ptr
+    pcl_wait_save(new pcl::PointCloud<pcl::PointXYZI>());
 
-void velodyneHandler(const sensor_msgs::PointCloud2ConstPtr &laserCloudMsg) {
-  mutex_lock.lock();
-  pointCloudBuf.push(laserCloudMsg);
-  mutex_lock.unlock();
-}
+class LaserMappingNode : public rclcpp::Node {
+public:
+  LaserMappingNode() : Node("laser_mapping_node") {
+    // Declare and get parameters
+    this->declare_parameter("scan_line", 64);
+    this->declare_parameter("vertical_angle", 2.0);
+    this->declare_parameter("scan_period", 0.1);
+    this->declare_parameter("max_dis", 60.0);
+    this->declare_parameter("min_dis", 2.0);
+    this->declare_parameter("map_resolution", 0.4);
 
-void laser_mapping() {
-  while (1) {
-    if (!odometryBuf.empty() && !pointCloudBuf.empty()) {
+    int scan_line = this->get_parameter("scan_line").as_int();
+    double vertical_angle = this->get_parameter("vertical_angle").as_double();
+    double scan_period = this->get_parameter("scan_period").as_double();
+    double max_dis = this->get_parameter("max_dis").as_double();
+    double min_dis = this->get_parameter("min_dis").as_double();
+    double map_resolution = this->get_parameter("map_resolution").as_double();
 
-      // read data
-      mutex_lock.lock();
-      if (!pointCloudBuf.empty() &&
-          pointCloudBuf.front()->header.stamp.toSec() <
-              odometryBuf.front()->header.stamp.toSec() -
-                  0.5 * lidar_param.scan_period) {
-        ROS_WARN("time stamp unaligned error and pointcloud discarded, pls "
-                 "check your data --> laser mapping node");
-        pointCloudBuf.pop();
-        mutex_lock.unlock();
-        continue;
-      }
+    lidar_param.setScanPeriod(scan_period);
+    lidar_param.setVerticalAngle(vertical_angle);
+    lidar_param.setLines(scan_line);
+    lidar_param.setMaxDistance(max_dis);
+    lidar_param.setMinDistance(min_dis);
 
-      if (!odometryBuf.empty() &&
-          odometryBuf.front()->header.stamp.toSec() <
-              pointCloudBuf.front()->header.stamp.toSec() -
-                  0.5 * lidar_param.scan_period) {
-        odometryBuf.pop();
-        ROS_INFO("time stamp unaligned with path final, pls check your data "
-                 "--> laser mapping node");
-        mutex_lock.unlock();
-        continue;
-      }
+    laserMapping.init(map_resolution);
 
-      // if time aligned
-      pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_in(
-          new pcl::PointCloud<pcl::PointXYZI>());
-      pcl::fromROSMsg(*pointCloudBuf.front(), *pointcloud_in);
-      ros::Time pointcloud_time = (pointCloudBuf.front())->header.stamp;
+    // Subscribers
+    subLaserCloud = this->create_subscription<sensor_msgs::msg::PointCloud2>(
+        "/velodyne_points_filtered", 100,
+        std::bind(&LaserMappingNode::velodyneHandler, this,
+                  std::placeholders::_1));
 
-      Eigen::Isometry3d current_pose = Eigen::Isometry3d::Identity();
-      current_pose.rotate(
-          Eigen::Quaterniond(odometryBuf.front()->pose.pose.orientation.w,
-                             odometryBuf.front()->pose.pose.orientation.x,
-                             odometryBuf.front()->pose.pose.orientation.y,
-                             odometryBuf.front()->pose.pose.orientation.z));
-      current_pose.pretranslate(
-          Eigen::Vector3d(odometryBuf.front()->pose.pose.position.x,
-                          odometryBuf.front()->pose.pose.position.y,
-                          odometryBuf.front()->pose.pose.position.z));
-      pointCloudBuf.pop();
-      odometryBuf.pop();
-      mutex_lock.unlock();
+    subOdometry = this->create_subscription<nav_msgs::msg::Odometry>(
+        "/odom", 100,
+        std::bind(&LaserMappingNode::odomCallback, this,
+                  std::placeholders::_1));
 
-      laserMapping.updateCurrentPointsToMap(pointcloud_in, current_pose);
+    // Publisher
+    map_pub =
+        this->create_publisher<sensor_msgs::msg::PointCloud2>("/map", 100);
 
-      pcl::PointCloud<pcl::PointXYZI>::Ptr pc_map = laserMapping.getMap();
-      sensor_msgs::PointCloud2 PointsMsg;
-      pcl::toROSMsg(*pc_map, PointsMsg);
-      PointsMsg.header.stamp = pointcloud_time;
-      PointsMsg.header.frame_id = "map";
-      map_pub.publish(PointsMsg);
-    }
-    // sleep 2 ms every time
-    std::chrono::milliseconds dura(2);
-    std::this_thread::sleep_for(dura);
+    // Start processing thread
+    processing_thread = std::thread(&LaserMappingNode::laser_mapping, this);
   }
-}
+
+private:
+  LaserMappingClass laserMapping;
+  lidar::Lidar lidar_param;
+  std::mutex mutex_lock;
+  std::queue<nav_msgs::msg::Odometry::SharedPtr> odometryBuf;
+  std::queue<sensor_msgs::msg::PointCloud2::SharedPtr> pointCloudBuf;
+
+  rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr subLaserCloud;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr subOdometry;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr map_pub;
+  std::thread processing_thread;
+
+  void odomCallback(const nav_msgs::msg::Odometry::SharedPtr msg) {
+    std::lock_guard<std::mutex> lock(mutex_lock);
+    odometryBuf.push(msg);
+  }
+
+  void velodyneHandler(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
+    std::lock_guard<std::mutex> lock(mutex_lock);
+    pointCloudBuf.push(msg);
+  }
+
+  void laser_mapping() {
+    while (rclcpp::ok()) {
+      if (!odometryBuf.empty() && !pointCloudBuf.empty()) {
+        std::lock_guard<std::mutex> lock(mutex_lock);
+
+        double point_time = pointCloudBuf.front()->header.stamp.sec +
+                            pointCloudBuf.front()->header.stamp.nanosec * 1e-9;
+        double odom_time = odometryBuf.front()->header.stamp.sec +
+                           odometryBuf.front()->header.stamp.nanosec * 1e-9;
+
+        if (point_time < odom_time - 0.5 * lidar_param.scan_period) {
+          RCLCPP_WARN(this->get_logger(), "Pointcloud too early, discarded.");
+          pointCloudBuf.pop();
+          continue;
+        }
+
+        if (odom_time < point_time - 0.5 * lidar_param.scan_period) {
+          RCLCPP_INFO(this->get_logger(), "Odometry too early, discarded.");
+          odometryBuf.pop();
+          continue;
+        }
+
+        // Time aligned
+        pcl::PointCloud<pcl::PointXYZI>::Ptr pointcloud_in(
+            new pcl::PointCloud<pcl::PointXYZI>());
+        pcl::fromROSMsg(*pointCloudBuf.front(), *pointcloud_in);
+
+        Eigen::Isometry3d current_pose = Eigen::Isometry3d::Identity();
+        auto &pose = odometryBuf.front()->pose.pose;
+        current_pose.rotate(
+            Eigen::Quaterniond(pose.orientation.w, pose.orientation.x,
+                               pose.orientation.y, pose.orientation.z));
+        current_pose.pretranslate(
+            Eigen::Vector3d(pose.position.x, pose.position.y, pose.position.z));
+
+        pointCloudBuf.pop();
+        odometryBuf.pop();
+
+        laserMapping.updateCurrentPointsToMap(pointcloud_in, current_pose);
+
+        pcl::PointCloud<pcl::PointXYZI>::Ptr pc_map = laserMapping.getMap();
+        sensor_msgs::msg::PointCloud2 PointsMsg;
+        pcl::toROSMsg(*pc_map, PointsMsg);
+        PointsMsg.header.stamp = this->now();
+        PointsMsg.header.frame_id = "map";
+        map_pub->publish(PointsMsg);
+
+        // save map pcd
+        if (pcd_save_en) {
+          int size = pointcloud_in->points.size();
+          pcl::PointCloud<pcl::PointXYZI>::Ptr transformed_pc(
+              new pcl::PointCloud<pcl::PointXYZI>(size, 1));
+          pcl::transformPointCloud(*pointcloud_in, *transformed_pc,
+                                   current_pose.cast<float>());
+
+          *pcl_wait_save += *transformed_pc;
+        }
+      }
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+};
 
 int main(int argc, char **argv) {
-  ros::init(argc, argv, "main");
-  ros::NodeHandle nh;
+  rclcpp::init(argc, argv);
+  auto node = std::make_shared<LaserMappingNode>();
+  rclcpp::spin(node);
 
-  int scan_line = 64;
-  double vertical_angle = 2.0;
-  double scan_period = 0.1;
-  double max_dis = 60.0;
-  double min_dis = 2.0;
-  double map_resolution = 0.4;
-  nh.getParam("/scan_period", scan_period);
-  nh.getParam("/vertical_angle", vertical_angle);
-  nh.getParam("/max_dis", max_dis);
-  nh.getParam("/min_dis", min_dis);
-  nh.getParam("/scan_line", scan_line);
-  nh.getParam("/map_resolution", map_resolution);
+  // save map to file
+  if (pcl_wait_save->size() > 0) {
+    std::string all_points_dir = std::string("/home/danwa/datasets/map.pcd");
+    pcl::PCDWriter pcd_writer;
+    std::cout << "current scan saved to /PCD/:" << all_points_dir << std::endl;
+    pcd_writer.writeBinary(all_points_dir, *pcl_wait_save);
+    pcl_wait_save->clear();
+  }
 
-  std::cout << "###scan_line: " << scan_line << std::endl;
-
-  lidar_param.setScanPeriod(scan_period);
-  lidar_param.setVerticalAngle(vertical_angle);
-  lidar_param.setLines(scan_line);
-  lidar_param.setMaxDistance(max_dis);
-  lidar_param.setMinDistance(min_dis);
-
-  laserMapping.init(map_resolution);
-  ros::Subscriber subLaserCloud = nh.subscribe<sensor_msgs::PointCloud2>(
-      "/velodyne_points_filtered", 100, velodyneHandler);
-  ros::Subscriber subOdometry =
-      nh.subscribe<nav_msgs::Odometry>("/odom", 100, odomCallback);
-
-  map_pub = nh.advertise<sensor_msgs::PointCloud2>("/map", 100);
-  std::thread laser_mapping_process{laser_mapping};
-
-  ros::spin();
-
+  rclcpp::shutdown();
   return 0;
 }

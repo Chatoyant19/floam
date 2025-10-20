@@ -33,15 +33,6 @@ public:
     min_dis = this->get_parameter("min_dis").as_double();
     scan_line = this->get_parameter("scan_line").as_int();
 
-    std::cout << "###debug...laserProcessing.scan_period: " << scan_period
-              << std::endl;
-    std::cout << "###debug...laserProcessing.vertical_angle: " << vertical_angle
-              << std::endl;
-    std::cout << "###debug...laserProcessing.max_dis: " << max_dis << std::endl;
-    std::cout << "###debug...laserProcessing.min_dis: " << min_dis << std::endl;
-    std::cout << "###debug...laserProcessing.scan_line: " << scan_line
-              << std::endl;
-
     lidar_param.setScanPeriod(scan_period);
     lidar_param.setVerticalAngle(vertical_angle);
     lidar_param.setLines(scan_line);
@@ -131,15 +122,6 @@ private:
         surf_msg.header.stamp = stamp;
         surf_msg.header.frame_id = "base_link";
         pubSurfPoints->publish(surf_msg);
-
-        std::cout << "###debug...raw point cloud size: "
-                  << pointcloud_in->points.size() << std::endl
-                  << "filter point cloud size: "
-                  << pointcloud_filtered->points.size() << std::endl
-                  << "edge point cloud size: " << pointcloud_edge->points.size()
-                  << std::endl
-                  << "surf point cloud size: " << pointcloud_surf->points.size()
-                  << std::endl;
       }
 
       std::this_thread::sleep_for(2ms);

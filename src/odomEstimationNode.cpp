@@ -37,15 +37,6 @@ public:
     scan_line = this->get_parameter("scan_line").as_int();
     map_resolution = this->get_parameter("map_resolution").as_double();
 
-    std::cout << "###debug...odom.scan_period: " << scan_period << std::endl;
-    std::cout << "###debug...odom.vertical_angle: " << vertical_angle
-              << std::endl;
-    std::cout << "###debug...odom.max_dis: " << max_dis << std::endl;
-    std::cout << "###debug...odom.min_dis: " << min_dis << std::endl;
-    std::cout << "###debug...odom.scan_line: " << scan_line << std::endl;
-    std::cout << "###debug...odom.map_resolution: " << map_resolution
-              << std::endl;
-
     lidar_param.setScanPeriod(scan_period);
     lidar_param.setVerticalAngle(vertical_angle);
     lidar_param.setLines(scan_line);

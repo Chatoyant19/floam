@@ -7,7 +7,7 @@ import os
 from ament_index_python.packages import get_package_share_directory
 
 def generate_launch_description():
-    floam_share_dir = get_package_share_directory('floam')
+    floam_share_dir = get_package_share_directory('floam_ros2')
     rviz_config_path = os.path.join(floam_share_dir, 'rviz', 'floam.rviz')
     print("###floam_share_dir: ", floam_share_dir)
     print("###rviz_config_path: ", rviz_config_path)
@@ -24,7 +24,7 @@ def generate_launch_description():
         
         # Floam nodes with parameters
         Node(
-            package='floam',
+            package='floam_ros2',
             executable='floam_odom_estimation_node',
             name='floam_odom_estimation_node',
             output='screen',
@@ -38,7 +38,7 @@ def generate_launch_description():
         ),
 
         Node(
-            package='floam',
+            package='floam_ros2',
             executable='floam_laser_processing_node',
             name='floam_laser_processing_node',
             output='screen',

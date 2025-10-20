@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <package format="3">
-  <name>floam</name>
+  <name>floam_ros2</name>
   <version>1.0.0</version>
   <description>This work is created based on some optimization on ALOAM by HKUST and LOAM by CMU</description>
 

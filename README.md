@@ -20,7 +20,7 @@ Follow [PCL Installation](http://www.pointclouds.org/downloads/linux.html).
 ### 2.1 Clone repository:
 ```
     cd ~/floam_ws/src
-    git clone https://github.com/wh200720041/floam.git
+    git clone https://github.com/Chatoyant19/floam_ros2.git
     cd ..
     colcon build
     source install/setup.bash
@@ -35,11 +35,11 @@ Convert ros1 bag to ros2 bag
 
 ### 2.3 Launch ROS
 ```
-    ros2 launch floam floam.launch.py
+    ros2 launch floam_ros2 floam.launch.py
 ```
 if you would like to create the map at the same time, you can run (more cpu cost)
 ```
-    ros2 launch floam floam_mapping.launch.py
+    ros2 launch floam_ros2 floam_mapping.launch.py
 ```
 
 Play the bag file in another terminal.
